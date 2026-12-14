@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
+import androidx.core.view.inputmethod.EditorInfoCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
 import androidx.lifecycle.LifecycleCoroutineScope
@@ -266,6 +267,22 @@ fun BoxScope.KeyboardBackground(
     }
 }
 
+internal fun mimeTypeMatches(mimeTypePattern: String, schema: String): Boolean {
+    val pattern = mimeTypePattern.trim().lowercase(Locale.ROOT)
+    val target = schema.trim().lowercase(Locale.ROOT)
+    val patternParts = pattern.split('/')
+    val targetParts = target.split('/')
+    if (patternParts.size != 2 || targetParts.size != 2) return false
+    if (patternParts[0].isEmpty() || patternParts[1].isEmpty() ||
+        targetParts[0].isEmpty() || targetParts[1].isEmpty()
+    ) {
+        return false
+    }
+    if (patternParts[0] == "*" && patternParts[1] == "*") return true
+    return patternParts[0] == targetParts[0] &&
+        (patternParts[1] == "*" || patternParts[1] == targetParts[1])
+}
+
 class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIME) : KeyboardManagerForAction {
     override fun getContext(): Context {
         return latinIME
@@ -298,7 +315,8 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
     override fun typeUri(
         uri: Uri,
         mimeTypes: List<String>,
-        ignoreConnectionOverride: Boolean
+        ignoreConnectionOverride: Boolean,
+        showUnsupportedToast: Boolean
     ): Boolean {
         if(mimeTypes.isEmpty()) {
             Log.w("UixManager", "mimeTypes is empty")
@@ -334,7 +352,7 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
             InputConnectionCompat.INPUT_CONTENT_GRANT_READ_URI_PERMISSION,
             null
         ).let { result ->
-            if(!result) {
+            if(!result && showUnsupportedToast) {
                 val toast = Toast.makeText(
                     latinIME,
                     latinIME.getString(R.string.action_clipboard_manager_error_app_image_insertion_unsupported),
@@ -347,29 +365,38 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
         }
     }
 
-    private fun mimeTypeMatches(mimeTypePattern: String, schema: String): Boolean {
-        if (mimeTypePattern == schema) return true
-        val patternParts = mimeTypePattern.split('/')
-        val schemaParts = schema.split('/')
-        if (patternParts.size != 2 || schemaParts.size != 2) return false
-        return (patternParts[0] == schemaParts[0] &&
-                (patternParts[1] == "*" || patternParts[1] == schemaParts[1]))
+    override fun getSupportedContentMimeTypes(ignoreConnectionOverride: Boolean): List<String> {
+        val editorInfo = if (ignoreConnectionOverride) {
+            latinIME.getBaseInputEditorInfo()
+        } else {
+            latinIME.currentInputEditorInfo
+        } ?: return emptyList()
+
+        val mimeTypes = EditorInfoCompat.getContentMimeTypes(editorInfo).toList()
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                "UixManager",
+                "Editor package=${editorInfo.packageName}, contentMimeTypes=$mimeTypes"
+            )
+        }
+        return mimeTypes
+    }
+
+    override fun getCurrentEditorPackageName(ignoreConnectionOverride: Boolean): String? {
+        val editorInfo = if (ignoreConnectionOverride) {
+            latinIME.getBaseInputEditorInfo()
+        } else {
+            latinIME.currentInputEditorInfo
+        }
+        return editorInfo?.packageName
     }
 
     override fun appSupportsImageInsertion(
         schema: String,
         ignoreConnectionOverride: Boolean
     ): Boolean {
-        val editorInfo = if(ignoreConnectionOverride) {
-            latinIME.getBaseInputEditorInfo()
-        } else {
-            latinIME.currentInputEditorInfo
-        }
-
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
-            editorInfo?.contentMimeTypes?.any { mimeTypeMatches(it, schema) } == true
-        } else {
-            false
+        return getSupportedContentMimeTypes(ignoreConnectionOverride).any {
+            mimeTypeMatches(it, schema)
         }
     }
 

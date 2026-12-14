@@ -114,6 +114,7 @@ import org.futo.inputmethod.latin.uix.PersistentActionState
 import org.futo.inputmethod.latin.uix.SettingsKey
 import org.futo.inputmethod.latin.uix.actions.emoji.EmojiItem
 import org.futo.inputmethod.latin.uix.actions.emoji.EmojiView
+import org.futo.inputmethod.latin.uix.actions.stickers.StickersAction
 import org.futo.inputmethod.latin.uix.settings.useDataStore
 import org.futo.inputmethod.latin.uix.settings.useDataStoreValue
 import org.futo.inputmethod.latin.uix.theme.LocalCompatEmojiFamily
@@ -608,6 +609,7 @@ fun EmojiNavigation(
     categories: List<CategoryItem>,
     activeCategoryItem: CategoryItem,
     goToCategory: (CategoryItem) -> Unit,
+    onOpenStickers: (() -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -620,6 +622,20 @@ fun EmojiNavigation(
             }
 
             EmojiCategoriesContainer(Modifier.weight(1.0f), categories, goToCategory, activeCategoryItem)
+
+            if(onOpenStickers != null) {
+                IconButton(
+                    onClick = onOpenStickers,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        painterResource(id = R.drawable.sticker),
+                        contentDescription = stringResource(R.string.action_stickers_title),
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
 
             if(showKeys) {
                 BackspaceKey(onBackspace)
@@ -775,7 +791,8 @@ fun EmojiGrid(
     keyboardShown: Boolean,
     emojiMap: Map<String, EmojiItem>,
     isSearching: Boolean,
-    searchFilter: String
+    searchFilter: String,
+    onOpenStickers: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
@@ -871,7 +888,8 @@ fun EmojiGrid(
                 activeCategoryItem = currentCategory.value,
                 goToCategory = {
                     jumpCategory.value = it
-                }
+                },
+                onOpenStickers = onOpenStickers
             )
         }
     }
@@ -1152,11 +1170,14 @@ class PersistentEmojiState : PersistentActionState {
 }
 
 
-val EmojiAction = Action(
+val EmojiAction: Action = Action(
     icon = R.drawable.smile,
     name = R.string.action_emoji_title,
     canShowKeyboard = true,
     simplePressImpl = null,
+    altPressImpl = { manager, _ ->
+        manager.activateAction(StickersAction)
+    },
     persistentState = { manager ->
         val state = PersistentEmojiState()
         manager.getLifecycleScope().launch {
@@ -1201,7 +1222,11 @@ val EmojiAction = Action(
                             manager.performHapticAndAudioFeedback(Constants.CODE_DELETE, view)
                         }
                     }, emojis = emojis, keyboardShown = keyboardShown, emojiMap = PersistentEmojiState.emojiMap,
-                        isSearching = searching.value, searchFilter = searchText.value)
+                        isSearching = searching.value, searchFilter = searchText.value,
+                        onOpenStickers = {
+                            manager.activateAction(StickersAction)
+                            manager.performHapticAndAudioFeedback(Constants.CODE_TAB, view)
+                        })
                 }
             }
 

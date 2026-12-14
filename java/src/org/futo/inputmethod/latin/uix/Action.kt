@@ -60,7 +60,14 @@ interface KeyboardManagerForAction {
 
     fun typeText(v: String)
     fun typeTextSurroundedByWhitespace(v: String)
-    fun typeUri(uri: Uri, mimeTypes: List<String>, ignoreConnectionOverride: Boolean = false): Boolean
+    fun typeUri(
+        uri: Uri,
+        mimeTypes: List<String>,
+        ignoreConnectionOverride: Boolean = false,
+        showUnsupportedToast: Boolean = true
+    ): Boolean
+    fun getSupportedContentMimeTypes(ignoreConnectionOverride: Boolean = false): List<String> = emptyList()
+    fun getCurrentEditorPackageName(ignoreConnectionOverride: Boolean = false): String? = null
     fun appSupportsImageInsertion(schema: String, ignoreConnectionOverride: Boolean): Boolean
     fun backspace(amount: Int)
 

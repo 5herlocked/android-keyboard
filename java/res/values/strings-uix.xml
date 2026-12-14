@@ -141,6 +141,51 @@
     <string name="action_fonttyper_preset_title_opening_crawl">Opening Crawl</string>
     <string name="action_fonttyper_finish">Finish</string>
 
+    <!-- For Stickers action -->
+    <string name="action_stickers_title">Stickers</string>
+    <string name="action_stickers_save_share_label">Save to FUTO Stickers</string>
+    <string name="action_stickers_save_from_clipboard">Save as sticker</string>
+    <string name="action_stickers_settings_title">Stickers Settings</string>
+    <string name="action_stickers_settings_add_stickers">Add stickers</string>
+    <string name="action_stickers_settings_add_stickers_subtitle">Pick images from your gallery</string>
+    <string name="action_stickers_settings_link_folder">Link sticker folder</string>
+    <string name="action_stickers_settings_link_folder_subtitle">Auto-sync images from a folder such as Pictures/Clipped images</string>
+    <string name="action_stickers_settings_import_zip">Import sticker pack (.wastickers / ZIP)</string>
+    <string name="action_stickers_settings_import_zip_subtitle">Extract stickers from a local ZIP or .wastickers pack</string>
+    <string name="action_stickers_settings_linked_folders_title">Linked folders</string>
+    <string name="action_stickers_settings_linked_folder_item_subtitle">Synced automatically when Stickers opens</string>
+    <string name="action_stickers_settings_remove_folder">Remove linked folder</string>
+    <string name="action_stickers_settings_clear_all">Clear all stickers</string>
+    <string name="action_stickers_settings_clear_all_confirm">Delete all saved stickers from FUTO Keyboard? Original files in your gallery or linked folders will not be deleted.</string>
+    <string name="action_stickers_settings_library_count"><xliff:g id="count" example="12">%1$d</xliff:g> saved stickers</string>
+    <string name="action_stickers_sync_folders">Sync linked folders</string>
+    <string name="action_stickers_manage_settings">Manage stickers</string>
+    <string name="action_stickers_tile_content_description">Sticker</string>
+    <string name="action_stickers_pinned_badge">Pinned</string>
+    <string name="action_stickers_options_dialog_title">Sticker options</string>
+    <string name="action_stickers_pin">Pin</string>
+    <string name="action_stickers_unpin">Unpin</string>
+    <string name="action_stickers_delete">Delete</string>
+    <string name="action_stickers_cancel">Cancel</string>
+    <string name="action_stickers_empty_title">No stickers yet</string>
+    <string name="action_stickers_empty_subtitle">Add stickers from your gallery, link a folder like Pictures/Clipped images, or share any image to FUTO Stickers.</string>
+    <string name="action_stickers_add_button">Add stickers</string>
+    <string name="action_stickers_app_unsupported_notice">This app does not advertise sticker insertion. Tapping a sticker will try Share if supported.</string>
+    <string name="action_stickers_error_device_locked_title">Device Locked</string>
+    <string name="action_stickers_error_device_locked_text">Please unlock your device to access stickers</string>
+    <string name="action_stickers_error_file_missing">Sticker file is missing</string>
+    <string name="action_stickers_error_send_failed">Could not prepare sticker</string>
+    <string name="action_stickers_error_app_unsupported">This app does not support stickers</string>
+    <string name="action_stickers_toast_saved_one">Saved to FUTO Stickers</string>
+    <string name="action_stickers_toast_saved_many">Saved <xliff:g id="count" example="3">%1$d</xliff:g> stickers</string>
+    <string name="action_stickers_toast_already_saved">Already in FUTO Stickers</string>
+    <string name="action_stickers_toast_save_failed">Could not save sticker</string>
+    <string name="action_stickers_toast_folder_linked">Folder linked</string>
+    <string name="action_stickers_toast_folder_linked_imported">Folder linked (imported <xliff:g id="count" example="5">%1$d</xliff:g> stickers)</string>
+    <string name="action_stickers_toast_synced_added">Imported <xliff:g id="count" example="2">%1$d</xliff:g> new stickers</string>
+    <string name="action_stickers_toast_synced_up_to_date">Stickers are up to date</string>
+    <string name="action_stickers_toast_cleared">All stickers cleared</string>
+
     <!-- Keyboard action kinds -->
     <string name="action_kind_action_key">Action Key</string>
     <string name="action_kind_pinned_key">Pinned Action(s)</string>

@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.collection.LruCache
@@ -104,6 +105,8 @@ import org.futo.inputmethod.latin.uix.actions.BugViewerAction
 import org.futo.inputmethod.latin.uix.actions.BugViewerState
 import org.futo.inputmethod.latin.uix.actions.PasteAction
 import org.futo.inputmethod.latin.uix.actions.fonttyper.SuperheroRenderer
+import org.futo.inputmethod.latin.uix.actions.stickers.StickerImportResult
+import org.futo.inputmethod.latin.uix.actions.stickers.StickerStorage
 import org.futo.inputmethod.latin.uix.actions.throwIfDebug
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.getSettingBlocking
@@ -248,7 +251,7 @@ object ClipboardThumbCache {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ClipboardEntryView(modifier: Modifier, clipboardEntry: ClipboardEntry, onPaste: (ClipboardEntry) -> Unit, onRemove: (ClipboardEntry) -> Unit, onPin: (ClipboardEntry) -> Unit, bitmapOverride: ImageBitmap? = null) {
+fun ClipboardEntryView(modifier: Modifier, clipboardEntry: ClipboardEntry, onPaste: (ClipboardEntry) -> Unit, onRemove: (ClipboardEntry) -> Unit, onPin: (ClipboardEntry) -> Unit, onSaveSticker: ((ClipboardEntry) -> Unit)? = null, bitmapOverride: ImageBitmap? = null) {
     val context = LocalContext.current
 
     val bitmap = remember(clipboardEntry) {
@@ -360,6 +363,19 @@ fun ClipboardEntryView(modifier: Modifier, clipboardEntry: ClipboardEntry, onPas
                 }
 
                 Spacer(modifier = Modifier.weight(1.0f))
+
+                if(onSaveSticker != null && clipboardEntry.text == null && clipboardEntry.backingFile != null) {
+                    IconButton(onClick = {
+                        onSaveSticker(clipboardEntry)
+                    }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            painterResource(id = R.drawable.sticker),
+                            contentDescription = stringResource(R.string.action_stickers_save_from_clipboard),
+                            tint = contentColorFor(color),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
 
                 IconButton(onClick = {
                     onRemove(clipboardEntry)
@@ -1306,6 +1322,32 @@ val ClipboardHistoryAction = Action(
                                     }, onPin = {
                                         clipboardHistoryManager.onTogglePin(it)
                                         manager.performHapticAndAudioFeedback(Constants.CODE_TAB, view)
+                                    }, onSaveSticker = { entry ->
+                                        val file = entry.getFile(context)
+                                        if(file != null && file.isFile) {
+                                            manager.getLifecycleScope().launch {
+                                                val msgRes = try {
+                                                    when(
+                                                        StickerStorage.importFromFile(
+                                                            context,
+                                                            file,
+                                                            entry.mimeTypes.firstOrNull()
+                                                        )
+                                                    ) {
+                                                        is StickerImportResult.Imported -> R.string.action_stickers_toast_saved_one
+                                                        is StickerImportResult.Duplicate -> R.string.action_stickers_toast_already_saved
+                                                        is StickerImportResult.Failed -> R.string.action_stickers_toast_save_failed
+                                                    }
+                                                } catch(e: Exception) {
+                                                    if(e is CancellationException) throw e
+                                                    R.string.action_stickers_toast_save_failed
+                                                }
+                                                withContext(Dispatchers.Main) {
+                                                    Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                            manager.performHapticAndAudioFeedback(Constants.CODE_TAB, view)
+                                        }
                                     })
                             }
                         }
