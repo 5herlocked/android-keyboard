@@ -1609,6 +1609,7 @@ class UixManager(private val latinIME: LatinIME) {
     }
 
     fun onCreate() {
+        deviceUnlockedState.value = latinIME.isDirectBootUnlocked
         initKeyboardLoadActions()
 
         isActionsExpanded.value = latinIME.getSettingBlocking(ActionBarExpanded)
@@ -1635,7 +1636,7 @@ class UixManager(private val latinIME: LatinIME) {
     }
 
     internal val inputSessionGeneration = mutableIntStateOf(0)
-    internal val deviceUnlockedState = mutableStateOf(latinIME.isDirectBootUnlocked)
+    internal val deviceUnlockedState = mutableStateOf(false)
 
     var editorInfo: EditorInfo? = null
 
