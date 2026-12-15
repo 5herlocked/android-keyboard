@@ -44,6 +44,12 @@ import org.futo.inputmethod.latin.uix.actions.clipboard.ClipboardFileName
 import org.futo.inputmethod.latin.uix.actions.clipboard.ClipboardHistoryManager.Companion.onClipboardImportedFlow
 import org.futo.inputmethod.latin.uix.actions.clipboard.clipboardDir
 import org.futo.inputmethod.latin.uix.actions.clipboard.clipboardFile
+import org.futo.inputmethod.latin.uix.actions.stickers.STICKER_METADATA_FILE_NAME
+import org.futo.inputmethod.latin.uix.actions.stickers.STICKER_PNG_CACHE_DIR_NAME
+import org.futo.inputmethod.latin.uix.actions.stickers.StickerStorage
+import org.futo.inputmethod.latin.uix.actions.stickers.StickerThumbCache
+import org.futo.inputmethod.latin.uix.actions.stickers.isSafeStickerFileName
+import org.futo.inputmethod.latin.uix.actions.stickers.mimeTypeForStickerFileName
 import org.futo.inputmethod.latin.uix.settings.ScreenTitle
 import org.futo.inputmethod.latin.uix.settings.ScrollableList
 import org.futo.inputmethod.latin.uix.theme.ZipThemes
@@ -303,6 +309,20 @@ object SettingsExporter {
             themeFile.inputStream().use { it.copyTo(zipOut) }
             zipOut.closeEntry()
         }
+
+        // Collect stickers
+        StickerStorage.stickersDir(context).listFiles()?.forEach { stickerFile ->
+            val isStickerAsset = stickerFile.isFile && (
+                stickerFile.name == STICKER_METADATA_FILE_NAME ||
+                    (isSafeStickerFileName(stickerFile.name) &&
+                        mimeTypeForStickerFileName(stickerFile.name) != null)
+                )
+            if (isStickerAsset) {
+                zipOut.putNextEntry(ZipEntry("stickers/${stickerFile.name}"))
+                stickerFile.inputStream().use { it.copyTo(zipOut) }
+                zipOut.closeEntry()
+            }
+        }
     }
 
     private fun String.splitSlash(): String = split("/", limit = 2)[1]
@@ -318,6 +338,7 @@ object SettingsExporter {
         val transformersDir = ModelPaths.getModelDirectory(context)
         val extFilesDir = context.getExternalFilesDir(null)!!
         val themesDir = ZipThemes.customThemesDir(context)
+        var stickersImported = false
         if (destructive) {
             // delete old clipboard
             if (clipboardFile.exists()) {
@@ -347,6 +368,12 @@ object SettingsExporter {
 
             // delete all themes
             ZipThemes.customThemesDir(context).listFiles()?.forEach { it.delete() }
+
+            // delete all stickers
+            StickerStorage.stickersDir(context).deleteRecursively()
+            File(context.cacheDir, STICKER_PNG_CACHE_DIR_NAME).deleteRecursively()
+            StickerThumbCache.clear()
+            stickersImported = true
         }
         while (entry != null) {
             when {
@@ -448,6 +475,26 @@ object SettingsExporter {
                     }
                 }
 
+                entry.name.startsWith("stickers/") -> {
+                    val rel = entry.name.splitSlash()
+                    if (!entry.isDirectory && !rel.contains('/') && !rel.contains('\\') &&
+                        (rel == STICKER_METADATA_FILE_NAME ||
+                            (isSafeStickerFileName(rel) && mimeTypeForStickerFileName(rel) != null))
+                    ) {
+                        val stickersDir = StickerStorage.stickersDir(context)
+                        stickersDir.mkdirs()
+                        File(stickersDir, rel).outputStream().use {
+                            zipIn.copyTo(it)
+                        }
+                        stickersImported = true
+                    } else {
+                        Log.w(
+                            "SettingsExporter",
+                            "Skipping unsafe sticker backup entry: ${entry.name}"
+                        )
+                    }
+                }
+
                 else -> {
                     Log.w(
                         "SettingsExporter",
@@ -457,6 +504,12 @@ object SettingsExporter {
             }
             zipIn.closeEntry()
             entry = zipIn.nextEntry
+        }
+
+        if (stickersImported) {
+            StickerThumbCache.clear()
+            File(context.cacheDir, STICKER_PNG_CACHE_DIR_NAME).listFiles()?.forEach { it.delete() }
+            StickerStorage.load(context, force = true)
         }
 
         GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)

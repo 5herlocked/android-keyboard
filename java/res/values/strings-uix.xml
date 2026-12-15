@@ -152,6 +152,8 @@
     <string name="action_stickers_settings_link_folder_subtitle">Auto-sync images from a folder such as Pictures/Clipped images</string>
     <string name="action_stickers_settings_import_zip">Import sticker pack (.wastickers / ZIP)</string>
     <string name="action_stickers_settings_import_zip_subtitle">Extract stickers from a local ZIP or .wastickers pack</string>
+    <string name="action_stickers_settings_white_outline">White outline on cutouts</string>
+    <string name="action_stickers_settings_white_outline_subtitle">Add a crisp white border to transparent cutouts on import; solid photos stay unchanged</string>
     <string name="action_stickers_settings_linked_folders_title">Linked folders</string>
     <string name="action_stickers_settings_linked_folder_item_subtitle">Synced automatically when Stickers opens</string>
     <string name="action_stickers_settings_remove_folder">Remove linked folder</string>
@@ -165,6 +167,7 @@
     <string name="action_stickers_options_dialog_title">Sticker options</string>
     <string name="action_stickers_pin">Pin</string>
     <string name="action_stickers_unpin">Unpin</string>
+    <string name="action_stickers_add_outline">Add white outline</string>
     <string name="action_stickers_delete">Delete</string>
     <string name="action_stickers_cancel">Cancel</string>
     <string name="action_stickers_empty_title">No stickers yet</string>
@@ -185,6 +188,8 @@
     <string name="action_stickers_toast_synced_added">Imported <xliff:g id="count" example="2">%1$d</xliff:g> new stickers</string>
     <string name="action_stickers_toast_synced_up_to_date">Stickers are up to date</string>
     <string name="action_stickers_toast_cleared">All stickers cleared</string>
+    <string name="action_stickers_toast_outline_added">White outline added</string>
+    <string name="action_stickers_toast_outline_skipped">Outline only applies to transparent cutouts</string>
 
     <!-- Keyboard action kinds -->
     <string name="action_kind_action_key">Action Key</string>

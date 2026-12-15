@@ -34,7 +34,7 @@ import java.util.UUID
 import java.util.zip.ZipInputStream
 
 private const val TAG = "StickerStorage"
-private const val METADATA_FILE_NAME = "stickers.json"
+const val STICKER_METADATA_FILE_NAME = "stickers.json"
 private const val MAX_INPUT_BYTES = 35 * 1024 * 1024
 private const val MAX_ZIP_IMAGE_ENTRIES = 200
 private const val MAX_ZIP_TOTAL_ENTRIES = 1000
@@ -51,14 +51,16 @@ data class StickerEntry(
     val createdAt: Long,
     val lastUsedAt: Long = 0L,
     val contentHash: String,
-    val sourceUri: String? = null
+    val sourceUri: String? = null,
+    val hasOutline: Boolean = false
 )
 
 @Serializable
 data class StickerStoreData(
     val stickers: List<StickerEntry> = emptyList(),
     val linkedFolderUris: List<String> = emptyList(),
-    val dismissedSourceUris: Set<String> = emptySet()
+    val dismissedSourceUris: Set<String> = emptySet(),
+    val addWhiteOutlineByDefault: Boolean = false
 )
 
 sealed class StickerImportResult {
@@ -152,7 +154,7 @@ object StickerStorage {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val ioContext = Dispatchers.IO.limitedParallelism(1)
 
-    private val json = Json {
+    internal val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
@@ -165,7 +167,7 @@ object StickerStorage {
 
     fun stickersDir(context: Context): File = File(context.filesDir, STICKER_DIR_NAME)
 
-    fun metadataFile(context: Context): File = File(stickersDir(context), METADATA_FILE_NAME)
+    fun metadataFile(context: Context): File = File(stickersDir(context), STICKER_METADATA_FILE_NAME)
 
     fun stickerFile(context: Context, entry: StickerEntry): File =
         File(stickersDir(context), entry.fileName)
@@ -702,8 +704,11 @@ object StickerStorage {
             return current to StickerImportResult.Duplicate(existing)
         }
 
-        val normalized = StickerNormalizer.normalizeImage(rawBytes, declaredMimeType)
-            ?: return current to StickerImportResult.Failed("Could not decode image")
+        val normalized = StickerNormalizer.normalizeImage(
+            inputBytes = rawBytes,
+            declaredMimeType = declaredMimeType,
+            addWhiteOutline = current.addWhiteOutlineByDefault
+        ) ?: return current to StickerImportResult.Failed("Could not decode image")
 
         val id = UUID.randomUUID().toString()
         val fileName = "$id.${normalized.extension}"
@@ -738,11 +743,88 @@ object StickerStorage {
             createdAt = System.currentTimeMillis(),
             lastUsedAt = 0L,
             contentHash = contentHash,
-            sourceUri = sourceUri
+            sourceUri = sourceUri,
+            hasOutline = normalized.hasOutline
         )
 
         val updated = current.copy(stickers = current.stickers + entry)
         return updated to StickerImportResult.Imported(entry)
+    }
+
+    suspend fun setAddWhiteOutlineByDefault(context: Context, enabled: Boolean) =
+        withContext(ioContext) {
+            if (!context.isDirectBootUnlocked) return@withContext
+            val current = ensureLoadedLocked(context)
+            if (current.addWhiteOutlineByDefault == enabled) return@withContext
+            persistLocked(context, current.copy(addWhiteOutlineByDefault = enabled))
+        }
+
+    suspend fun applyWhiteOutlineToSticker(context: Context, id: String): Boolean =
+        withContext(ioContext) {
+            if (!context.isDirectBootUnlocked) return@withContext false
+            val current = ensureLoadedLocked(context)
+            val target = current.stickers.firstOrNull { it.id == id } ?: return@withContext false
+            if (target.isAnimated || target.hasOutline) return@withContext false
+
+            val dir = stickersDir(context)
+            val srcFile = File(dir, target.fileName)
+            if (!srcFile.isFile) return@withContext false
+
+            val outlined = StickerNormalizer.addWhiteOutlineToExisting(srcFile)
+                ?: return@withContext false
+
+            val newFileName = "${target.id}.${outlined.extension}"
+            val newThumbName = "${target.id}_thumb.webp"
+            val dstFile = File(dir, newFileName)
+            val dstThumb = File(dir, newThumbName)
+
+            val tmpSticker = File.createTempFile("sticker_outline_", ".tmp", dir)
+            val tmpThumb = File.createTempFile("thumb_outline_", ".tmp", dir)
+            try {
+                FileOutputStream(tmpSticker).use { it.write(outlined.bytes) }
+                FileOutputStream(tmpThumb).use { it.write(outlined.thumbBytes) }
+
+                replaceFileAtomically(tmpSticker, dstFile)
+                replaceFileAtomically(tmpThumb, dstThumb)
+
+                if (target.fileName != newFileName) {
+                    File(dir, target.fileName).delete()
+                }
+                if (target.thumbFileName != newThumbName) {
+                    File(dir, target.thumbFileName).delete()
+                }
+
+                val updatedStickers = current.stickers.map { entry ->
+                    if (entry.id == id) {
+                        entry.copy(
+                            fileName = newFileName,
+                            thumbFileName = newThumbName,
+                            mimeType = outlined.mimeType,
+                            sizeBytes = outlined.bytes.size.toLong(),
+                            hasOutline = true
+                        )
+                    } else {
+                        entry
+                    }
+                }
+                persistLocked(context, current.copy(stickers = updatedStickers))
+
+                StickerThumbCache.remove(File(dir, target.thumbFileName))
+                StickerThumbCache.remove(dstThumb)
+                File(File(context.cacheDir, STICKER_PNG_CACHE_DIR_NAME), "${target.id}.png").delete()
+                true
+            } catch (e: Exception) {
+                tmpSticker.delete()
+                tmpThumb.delete()
+                throw e
+            }
+        }
+
+    private fun replaceFileAtomically(src: File, dst: File) {
+        if (!src.renameTo(dst)) {
+            src.copyTo(dst, overwrite = true)
+            src.delete()
+        }
     }
 
     suspend fun togglePin(context: Context, id: String) = withContext(ioContext) {
@@ -814,7 +896,7 @@ object StickerStorage {
 
         val dir = stickersDir(context)
         dir.listFiles()?.forEach { file ->
-            if (file.name != METADATA_FILE_NAME) {
+            if (file.name != STICKER_METADATA_FILE_NAME) {
                 file.delete()
             }
         }

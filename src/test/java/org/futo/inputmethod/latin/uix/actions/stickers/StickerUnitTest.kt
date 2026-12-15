@@ -217,6 +217,91 @@ class StickerUnitTest {
         StickerNormalizer.computeFitRect(srcWidth = 0, srcHeight = 100, canvasSize = 512)
     }
 
+    @Test
+    fun computeFitRectWithPaddingInsetsAndNeverOverflowsCanvas() {
+        val pad = 14
+        // Exact 512x512 scaled down to 484x484 inside [14, 498]
+        val square = StickerNormalizer.computeFitRect(512, 512, canvasSize = 512, paddingPx = pad)
+        assertEquals(FitRect(14, 14, 498, 498), square)
+
+        // Huge portrait 600x1200 -> height 484, width 242, centered within [14, 498]
+        val portrait = StickerNormalizer.computeFitRect(600, 1200, canvasSize = 512, paddingPx = pad)
+        assertEquals(242, portrait.width)
+        assertEquals(484, portrait.height)
+        assertTrue(portrait.left >= pad && portrait.top >= pad)
+        assertTrue(portrait.right <= 512 - pad && portrait.bottom <= 512 - pad)
+
+        // Huge landscape 2000x500 -> width 484, height 121, centered within [14, 498]
+        val landscape = StickerNormalizer.computeFitRect(2000, 500, canvasSize = 512, paddingPx = pad)
+        assertEquals(484, landscape.width)
+        assertEquals(121, landscape.height)
+        assertTrue(landscape.left >= pad && landscape.top >= pad)
+        assertTrue(landscape.right <= 512 - pad && landscape.bottom <= 512 - pad)
+
+        // Tiny 100x80 -> not upscaled, centered inside [14, 498]
+        val tiny = StickerNormalizer.computeFitRect(100, 80, canvasSize = 512, paddingPx = pad)
+        assertEquals(100, tiny.width)
+        assertEquals(80, tiny.height)
+        assertEquals(206, tiny.left)
+        assertEquals(216, tiny.top)
+        assertTrue(tiny.left >= pad && tiny.top >= pad)
+        assertTrue(tiny.right <= 512 - pad && tiny.bottom <= 512 - pad)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun computeFitRectRejectsExcessivePadding() {
+        StickerNormalizer.computeFitRect(100, 100, canvasSize = 512, paddingPx = 256)
+    }
+
+    @Test
+    fun computeAlphaDistanceSquaredMatchesExactEuclideanDistance() {
+        // 5x5 grid with a single opaque pixel at center (2, 2)
+        val pixels = IntArray(25) { 0 }
+        pixels[2 * 5 + 2] = 0xFF000000.toInt()
+        val distSq = StickerNormalizer.computeAlphaDistanceSquared(pixels, width = 5, height = 5)
+        for (y in 0 until 5) {
+            for (x in 0 until 5) {
+                val dx = x - 2
+                val dy = y - 2
+                val expected = (dx * dx + dy * dy).toFloat()
+                assertEquals(expected, distSq[y * 5 + x], 0.001f)
+            }
+        }
+    }
+
+    @Test
+    fun legacyStickerStoreJsonDeserializesWithDefaults() {
+        val legacyJson = """
+            {
+              "stickers": [
+                {
+                  "id": "abc-123",
+                  "fileName": "abc-123.webp",
+                  "thumbFileName": "abc-123_thumb.webp",
+                  "mimeType": "image/webp",
+                  "sizeBytes": 12345,
+                  "createdAt": 1700000000000,
+                  "contentHash": "deadbeef"
+                }
+              ],
+              "linkedFolderUris": ["content://example/tree/primary%3APictures"],
+              "unknownFutureField": true
+            }
+        """.trimIndent()
+
+        val decoded = StickerStorage.json.decodeFromString<StickerStoreData>(legacyJson)
+        assertFalse(decoded.addWhiteOutlineByDefault)
+        assertTrue(decoded.dismissedSourceUris.isEmpty())
+        assertEquals(1, decoded.stickers.size)
+        val entry = decoded.stickers.first()
+        assertEquals("abc-123", entry.id)
+        assertFalse(entry.hasOutline)
+        assertFalse(entry.isAnimated)
+        assertFalse(entry.pinned)
+        assertEquals(0L, entry.lastUsedAt)
+        assertNull(entry.sourceUri)
+    }
+
     // --- StickerProvider filename validation ---
 
     @Test

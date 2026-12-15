@@ -1,11 +1,17 @@
 package org.futo.inputmethod.latin.uix.actions.stickers
 
 import android.content.Context
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
 import android.util.Log
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -44,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -75,6 +82,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,6 +102,7 @@ import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
 import org.futo.inputmethod.latin.uix.settings.ScreenTitle
 import org.futo.inputmethod.latin.uix.settings.ScrollableList
 import org.futo.inputmethod.latin.uix.settings.SettingItem
+import org.futo.inputmethod.latin.uix.settings.SettingToggleRaw
 import org.futo.inputmethod.latin.uix.settings.SettingsActivity
 import org.futo.inputmethod.latin.uix.settings.Tip
 import org.futo.inputmethod.latin.uix.settings.UserSetting
@@ -103,6 +112,8 @@ import org.futo.inputmethod.latin.uix.settings.pages.PaymentSurface
 import org.futo.inputmethod.latin.uix.settings.pages.PaymentSurfaceHeading
 import org.futo.inputmethod.latin.uix.settings.userSettingDecorationOnly
 import org.futo.inputmethod.latin.uix.theme.Typography
+import java.io.File
+import kotlin.math.roundToInt
 
 const val STICKERS_SETTINGS_NAV_PATH = "actions/stickers"
 private const val STICKERS_ACTION_TAG = "StickersAction"
@@ -173,6 +184,30 @@ class StickersPersistentState(
     }
 }
 
+@RequiresApi(Build.VERSION_CODES.P)
+private fun decodeAnimatedPreviewDrawable(file: File): Drawable? {
+    if (!file.isFile) return null
+    return try {
+        val source = ImageDecoder.createSource(file)
+        val drawable = ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            if (w > 0 && h > 0 && maxOf(w, h) > STICKER_THUMB_SIZE) {
+                val scale = STICKER_THUMB_SIZE.toFloat() / maxOf(w, h).toFloat()
+                decoder.setTargetSize(
+                    (w * scale).roundToInt().coerceAtLeast(1),
+                    (h * scale).roundToInt().coerceAtLeast(1)
+                )
+            }
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        if (drawable is AnimatedImageDrawable) drawable else null
+    } catch (e: Exception) {
+        Log.w(STICKERS_ACTION_TAG, "Failed decoding animated preview for ${file.name}", e)
+        null
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StickerTile(
@@ -182,14 +217,26 @@ private fun StickerTile(
 ) {
     val context = LocalContext.current
     val thumbFile = remember(entry.thumbFileName) { StickerStorage.thumbFile(context, entry) }
-    var bitmap by remember(entry.thumbFileName) {
+    val stickerFile = remember(entry.fileName) { StickerStorage.stickerFile(context, entry) }
+    var bitmap by remember(entry.thumbFileName, entry.hasOutline, entry.sizeBytes) {
         mutableStateOf(StickerThumbCache.getCached(thumbFile.absolutePath))
     }
+    var animatedDrawable by remember(entry.fileName, entry.isAnimated, entry.sizeBytes) {
+        mutableStateOf<Drawable?>(null)
+    }
 
-    LaunchedEffect(entry.thumbFileName) {
+    LaunchedEffect(entry.thumbFileName, entry.hasOutline, entry.sizeBytes) {
         if (bitmap == null) {
             bitmap = withContext(Dispatchers.IO) {
                 StickerThumbCache.getOrLoad(thumbFile)
+            }
+        }
+    }
+
+    if (entry.isAnimated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        LaunchedEffect(entry.fileName, entry.sizeBytes) {
+            animatedDrawable = withContext(Dispatchers.IO) {
+                decodeAnimatedPreviewDrawable(stickerFile)
             }
         }
     }
@@ -207,14 +254,46 @@ private fun StickerTile(
             .padding(4.dp),
         contentAlignment = Alignment.Center
     ) {
-        val loaded = bitmap
-        if (loaded != null) {
-            Image(
-                bitmap = loaded,
-                contentDescription = stringResource(R.string.action_stickers_tile_content_description),
-                contentScale = ContentScale.Fit,
+        val showAnimated = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            animatedDrawable is AnimatedImageDrawable
+
+        if (showAnimated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val anim = animatedDrawable as AnimatedImageDrawable
+            DisposableEffect(anim) {
+                anim.start()
+                onDispose {
+                    anim.stop()
+                }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        isClickable = false
+                        isFocusable = false
+                        setImageDrawable(anim)
+                    }
+                },
+                update = { view ->
+                    if (view.drawable !== anim) {
+                        view.setImageDrawable(anim)
+                    }
+                    if (!anim.isRunning) {
+                        anim.start()
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            val loaded = bitmap
+            if (loaded != null) {
+                Image(
+                    bitmap = loaded,
+                    contentDescription = stringResource(R.string.action_stickers_tile_content_description),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (entry.pinned) {
@@ -523,6 +602,36 @@ private fun buildStickersSettingsMenu(): UserSettingsMenu = UserSettingsMenu(
                     navigate = {
                         if (!busy) {
                             zipLauncher.launch(arrayOf("*/*"))
+                        }
+                    }
+                )
+            }
+        ),
+        UserSetting(
+            name = R.string.action_stickers_settings_white_outline,
+            subtitle = R.string.action_stickers_settings_white_outline_subtitle,
+            component = {
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                val storeData by StickerStorage.state.collectAsState()
+
+                SettingToggleRaw(
+                    title = stringResource(R.string.action_stickers_settings_white_outline),
+                    subtitle = stringResource(R.string.action_stickers_settings_white_outline_subtitle),
+                    enabled = storeData.addWhiteOutlineByDefault,
+                    setValue = { enabled ->
+                        scope.launch {
+                            try {
+                                StickerStorage.setAddWhiteOutlineByDefault(context, enabled)
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                Log.w(STICKERS_ACTION_TAG, "Failed updating white outline preference", e)
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.action_stickers_toast_save_failed),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     }
                 )
@@ -1006,9 +1115,8 @@ val StickersAction: Action = Action(
                                             } else {
                                                 resources.getString(R.string.action_stickers_pin)
                                             }
-                                            manager.requestDialog(
-                                                resources.getString(R.string.action_stickers_options_dialog_title),
-                                                listOf(
+                                            val dialogOptions = buildList {
+                                                add(
                                                     DialogRequestItem(pinLabel) {
                                                         manager.getLifecycleScope().launch {
                                                             try {
@@ -1025,7 +1133,42 @@ val StickersAction: Action = Action(
                                                                 }
                                                             }
                                                         }
-                                                    },
+                                                    }
+                                                )
+                                                if (!entry.isAnimated && !entry.hasOutline) {
+                                                    add(
+                                                        DialogRequestItem(resources.getString(R.string.action_stickers_add_outline)) {
+                                                            manager.getLifecycleScope().launch {
+                                                                try {
+                                                                    val applied = StickerStorage.applyWhiteOutlineToSticker(context, entry.id)
+                                                                    val msgRes = if (applied) {
+                                                                        R.string.action_stickers_toast_outline_added
+                                                                    } else {
+                                                                        R.string.action_stickers_toast_outline_skipped
+                                                                    }
+                                                                    withContext(Dispatchers.Main) {
+                                                                        Toast.makeText(
+                                                                            context,
+                                                                            resources.getString(msgRes),
+                                                                            Toast.LENGTH_SHORT
+                                                                        ).show()
+                                                                    }
+                                                                } catch (e: Exception) {
+                                                                    if (e is CancellationException) throw e
+                                                                    Log.w(STICKERS_ACTION_TAG, "Failed adding white outline", e)
+                                                                    withContext(Dispatchers.Main) {
+                                                                        Toast.makeText(
+                                                                            context,
+                                                                            resources.getString(R.string.action_stickers_toast_save_failed),
+                                                                            Toast.LENGTH_SHORT
+                                                                        ).show()
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                                add(
                                                     DialogRequestItem(resources.getString(R.string.action_stickers_delete)) {
                                                         manager.getLifecycleScope().launch {
                                                             try {
@@ -1042,9 +1185,13 @@ val StickersAction: Action = Action(
                                                                 }
                                                             }
                                                         }
-                                                    },
-                                                    DialogRequestItem(resources.getString(R.string.action_stickers_cancel)) {}
-                                                ),
+                                                    }
+                                                )
+                                                add(DialogRequestItem(resources.getString(R.string.action_stickers_cancel)) {})
+                                            }
+                                            manager.requestDialog(
+                                                resources.getString(R.string.action_stickers_options_dialog_title),
+                                                dialogOptions,
                                                 {}
                                             )
                                         }

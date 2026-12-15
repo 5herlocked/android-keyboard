@@ -15,11 +15,16 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 const val STICKER_CANVAS_SIZE = 512
 const val STICKER_THUMB_SIZE = 192
 const val MAX_STATIC_STICKER_BYTES = 100 * 1024
 const val MAX_ANIMATED_STICKER_BYTES = 500 * 1024
+const val DEFAULT_WHITE_OUTLINE_PX = 14
+
+private const val EDT_INF = 1e12f
+private const val OUTLINE_ALPHA_THRESHOLD = 128
 
 data class FitRect(
     val left: Int,
@@ -36,7 +41,8 @@ data class NormalizedSticker(
     val thumbBytes: ByteArray,
     val mimeType: String,
     val extension: String,
-    val isAnimated: Boolean
+    val isAnimated: Boolean,
+    val hasOutline: Boolean = false
 )
 
 object StickerNormalizer {
@@ -45,26 +51,205 @@ object StickerNormalizer {
     fun computeFitRect(
         srcWidth: Int,
         srcHeight: Int,
-        canvasSize: Int = STICKER_CANVAS_SIZE
+        canvasSize: Int = STICKER_CANVAS_SIZE,
+        paddingPx: Int = 0
     ): FitRect {
         require(srcWidth > 0 && srcHeight > 0) { "Source dimensions must be positive: ${srcWidth}x$srcHeight" }
         require(canvasSize > 0) { "Canvas size must be positive: $canvasSize" }
+        require(paddingPx >= 0 && paddingPx * 2 < canvasSize) {
+            "Invalid paddingPx=$paddingPx for canvasSize=$canvasSize"
+        }
 
+        val available = canvasSize - paddingPx * 2
         val scale = minOf(
             1.0f,
-            canvasSize.toFloat() / srcWidth.toFloat(),
-            canvasSize.toFloat() / srcHeight.toFloat()
+            available.toFloat() / srcWidth.toFloat(),
+            available.toFloat() / srcHeight.toFloat()
         )
-        val dstWidth = (srcWidth * scale).roundToInt().coerceIn(1, canvasSize)
-        val dstHeight = (srcHeight * scale).roundToInt().coerceIn(1, canvasSize)
-        val left = (canvasSize - dstWidth) / 2
-        val top = (canvasSize - dstHeight) / 2
+        val dstWidth = (srcWidth * scale).roundToInt().coerceIn(1, available)
+        val dstHeight = (srcHeight * scale).roundToInt().coerceIn(1, available)
+        val left = paddingPx + (available - dstWidth) / 2
+        val top = paddingPx + (available - dstHeight) / 2
         return FitRect(
             left = left,
             top = top,
             right = left + dstWidth,
             bottom = top + dstHeight
         )
+    }
+
+    fun hasSignificantTransparency(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0 || !bitmap.hasAlpha()) return false
+
+        val borderStep = maxOf(1, maxOf(w, h) / 64)
+        var borderTotal = 0
+        var borderTransparent = 0
+
+        var x = 0
+        while (x < w) {
+            borderTotal += 2
+            if (Color.alpha(bitmap.getPixel(x, 0)) < OUTLINE_ALPHA_THRESHOLD) borderTransparent++
+            if (Color.alpha(bitmap.getPixel(x, h - 1)) < OUTLINE_ALPHA_THRESHOLD) borderTransparent++
+            x += borderStep
+        }
+        var y = 0
+        while (y < h) {
+            borderTotal += 2
+            if (Color.alpha(bitmap.getPixel(0, y)) < OUTLINE_ALPHA_THRESHOLD) borderTransparent++
+            if (Color.alpha(bitmap.getPixel(w - 1, y)) < OUTLINE_ALPHA_THRESHOLD) borderTransparent++
+            y += borderStep
+        }
+
+        val gridStepX = maxOf(1, w / 24)
+        val gridStepY = maxOf(1, h / 24)
+        var gridTotal = 0
+        var gridTransparent = 0
+        var hasOpaque = false
+
+        var gy = 0
+        while (gy < h) {
+            var gx = 0
+            while (gx < w) {
+                val alpha = Color.alpha(bitmap.getPixel(gx, gy))
+                gridTotal++
+                if (alpha < OUTLINE_ALPHA_THRESHOLD) {
+                    gridTransparent++
+                } else {
+                    hasOpaque = true
+                }
+                gx += gridStepX
+            }
+            gy += gridStepY
+        }
+
+        if (!hasOpaque) return false
+        val borderRatio = if (borderTotal > 0) borderTransparent.toFloat() / borderTotal else 0f
+        val gridRatio = if (gridTotal > 0) gridTransparent.toFloat() / gridTotal else 0f
+        return borderRatio >= 0.05f || gridRatio >= 0.05f
+    }
+
+    fun applyWhiteOutline(source: Bitmap, strokePx: Int = DEFAULT_WHITE_OUTLINE_PX): Bitmap {
+        require(strokePx > 0) { "strokePx must be positive: $strokePx" }
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        val distSq = computeAlphaDistanceSquared(pixels, w, h)
+        val outlinePixels = IntArray(w * h)
+        val outerRadius = strokePx.toFloat() + 0.5f
+        val outerRadiusSq = outerRadius * outerRadius
+
+        for (i in 0 until w * h) {
+            val d2 = distSq[i]
+            if (d2 <= outerRadiusSq) {
+                val d = sqrt(d2)
+                val edgeAlpha = ((outerRadius - d).coerceIn(0f, 1f) * 255f).roundToInt()
+                if (edgeAlpha > 0) {
+                    outlinePixels[i] = (edgeAlpha shl 24) or 0x00FFFFFF
+                }
+            }
+        }
+
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        output.setPixels(outlinePixels, 0, w, 0, 0, w, h)
+        val canvas = Canvas(output)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, 0f, 0f, paint)
+        return output
+    }
+
+    internal fun computeAlphaDistanceSquared(pixels: IntArray, width: Int, height: Int): FloatArray {
+        val grid = FloatArray(width * height) { i ->
+            val alpha = (pixels[i] ushr 24) and 0xFF
+            if (alpha >= OUTLINE_ALPHA_THRESHOLD) 0f else EDT_INF
+        }
+
+        val maxDim = maxOf(width, height)
+        val f = FloatArray(maxDim)
+        val d = FloatArray(maxDim)
+        val v = IntArray(maxDim)
+        val z = FloatArray(maxDim + 1)
+
+        // Row pass
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                f[x] = grid[rowOffset + x]
+            }
+            distanceTransform1D(f, width, d, v, z)
+            for (x in 0 until width) {
+                grid[rowOffset + x] = d[x]
+            }
+        }
+
+        // Column pass
+        for (x in 0 until width) {
+            for (y in 0 until height) {
+                f[y] = grid[y * width + x]
+            }
+            distanceTransform1D(f, height, d, v, z)
+            for (y in 0 until height) {
+                grid[y * width + x] = d[y]
+            }
+        }
+
+        return grid
+    }
+
+    internal fun distanceTransform1D(
+        f: FloatArray,
+        n: Int,
+        out: FloatArray,
+        v: IntArray,
+        z: FloatArray
+    ) {
+        if (n <= 0) return
+        var k = 0
+        v[0] = 0
+        z[0] = Float.NEGATIVE_INFINITY
+        z[1] = Float.POSITIVE_INFINITY
+
+        for (q in 1 until n) {
+            val fq = f[q]
+            if (fq >= EDT_INF) continue
+            while (true) {
+                val r = v[k]
+                val fr = f[r]
+                if (fr >= EDT_INF) {
+                    v[k] = q
+                    z[k] = Float.NEGATIVE_INFINITY
+                    z[k + 1] = Float.POSITIVE_INFINITY
+                    break
+                }
+                val s = ((fq + q * q) - (fr + r * r)) / (2f * (q - r))
+                if (s <= z[k]) {
+                    k--
+                } else {
+                    k++
+                    v[k] = q
+                    z[k] = s
+                    z[k + 1] = Float.POSITIVE_INFINITY
+                    break
+                }
+            }
+        }
+
+        if (f[v[0]] >= EDT_INF) {
+            for (q in 0 until n) out[q] = EDT_INF
+            return
+        }
+
+        k = 0
+        for (q in 0 until n) {
+            while (z[k + 1] < q) {
+                k++
+            }
+            val dq = q - v[k]
+            out[q] = dq * dq + f[v[k]]
+        }
     }
 
     internal fun isAnimatedGif(bytes: ByteArray): Boolean {
@@ -78,7 +263,6 @@ object StickerNormalizer {
         if (!isGif87a && !isGif89a) return false
 
         var pos = 6
-        // Logical Screen Descriptor (7 bytes)
         if (pos + 7 > bytes.size) return false
         val lsdPacked = bytes[pos + 4].toInt() and 0xFF
         pos += 7
@@ -100,7 +284,6 @@ object StickerNormalizer {
                         val lctSize = 3 * (1 shl ((packed and 0x07) + 1))
                         pos += lctSize
                     }
-                    // LZW minimum code size
                     if (pos >= bytes.size) return false
                     pos += 1
                     pos = skipGifSubBlocks(bytes, pos)
@@ -170,7 +353,8 @@ object StickerNormalizer {
 
     fun normalizeImage(
         inputBytes: ByteArray,
-        declaredMimeType: String? = null
+        declaredMimeType: String? = null,
+        addWhiteOutline: Boolean = false
     ): NormalizedSticker? {
         if (inputBytes.isEmpty()) return null
 
@@ -190,22 +374,31 @@ object StickerNormalizer {
                 thumbBytes = thumbBytes,
                 mimeType = if (animatedWebp) "image/webp" else "image/gif",
                 extension = if (animatedWebp) "webp" else "gif",
-                isAnimated = true
+                isAnimated = true,
+                hasOutline = false
             )
         }
 
         val rawBitmap = decodeSampledBitmap(inputBytes, STICKER_CANVAS_SIZE) ?: return null
         val orientedBitmap = applyExifOrientationIfNeeded(rawBitmap, inputBytes)
+        val shouldOutline = addWhiteOutline && hasSignificantTransparency(orientedBitmap)
+        val paddingPx = if (shouldOutline) DEFAULT_WHITE_OUTLINE_PX else 0
         val canvasBitmap = Bitmap.createBitmap(
             STICKER_CANVAS_SIZE,
             STICKER_CANVAS_SIZE,
             Bitmap.Config.ARGB_8888
         )
+        var outlinedBitmap: Bitmap? = null
 
         return try {
             canvasBitmap.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(canvasBitmap)
-            val fit = computeFitRect(orientedBitmap.width, orientedBitmap.height, STICKER_CANVAS_SIZE)
+            val fit = computeFitRect(
+                srcWidth = orientedBitmap.width,
+                srcHeight = orientedBitmap.height,
+                canvasSize = STICKER_CANVAS_SIZE,
+                paddingPx = paddingPx
+            )
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             canvas.drawBitmap(
                 orientedBitmap,
@@ -214,23 +407,115 @@ object StickerNormalizer {
                 paint
             )
 
-            val webpBytes = encodeStaticStickerWebP(canvasBitmap) ?: return null
-            val thumbBytes = encodeThumbnail(canvasBitmap) ?: return null
+            val finalBitmap = if (shouldOutline) {
+                applyWhiteOutline(canvasBitmap, DEFAULT_WHITE_OUTLINE_PX).also {
+                    outlinedBitmap = it
+                }
+            } else {
+                canvasBitmap
+            }
+
+            val webpBytes = encodeStaticStickerWebP(finalBitmap) ?: return null
+            val thumbBytes = encodeThumbnail(finalBitmap) ?: return null
 
             NormalizedSticker(
                 bytes = webpBytes,
                 thumbBytes = thumbBytes,
                 mimeType = "image/webp",
                 extension = "webp",
-                isAnimated = false
+                isAnimated = false,
+                hasOutline = shouldOutline
             )
         } finally {
+            outlinedBitmap?.recycle()
             canvasBitmap.recycle()
             if (orientedBitmap !== rawBitmap) {
                 orientedBitmap.recycle()
             }
             rawBitmap.recycle()
         }
+    }
+
+    fun addWhiteOutlineToExisting(
+        stickerFile: File,
+        strokePx: Int = DEFAULT_WHITE_OUTLINE_PX
+    ): NormalizedSticker? {
+        if (!stickerFile.isFile) return null
+        val options = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(stickerFile.absolutePath, options) ?: return null
+        var canvasBitmap: Bitmap? = null
+        var outlinedBitmap: Bitmap? = null
+
+        return try {
+            if (!hasSignificantTransparency(decoded)) return null
+
+            val bounds = findOpaqueBounds(decoded) ?: return null
+            canvasBitmap = Bitmap.createBitmap(
+                STICKER_CANVAS_SIZE,
+                STICKER_CANVAS_SIZE,
+                Bitmap.Config.ARGB_8888
+            ).apply { eraseColor(Color.TRANSPARENT) }
+
+            val fit = computeFitRect(
+                srcWidth = bounds.width(),
+                srcHeight = bounds.height(),
+                canvasSize = STICKER_CANVAS_SIZE,
+                paddingPx = strokePx
+            )
+            val canvas = Canvas(canvasBitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(
+                decoded,
+                bounds,
+                Rect(fit.left, fit.top, fit.right, fit.bottom),
+                paint
+            )
+
+            outlinedBitmap = applyWhiteOutline(canvasBitmap, strokePx)
+            val webpBytes = encodeStaticStickerWebP(outlinedBitmap) ?: return null
+            val thumbBytes = encodeThumbnail(outlinedBitmap) ?: return null
+
+            NormalizedSticker(
+                bytes = webpBytes,
+                thumbBytes = thumbBytes,
+                mimeType = "image/webp",
+                extension = "webp",
+                isAnimated = false,
+                hasOutline = true
+            )
+        } finally {
+            outlinedBitmap?.recycle()
+            canvasBitmap?.recycle()
+            decoded.recycle()
+        }
+    }
+
+    private fun findOpaqueBounds(bitmap: Bitmap): Rect? {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        var minX = w
+        var minY = h
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                val alpha = (pixels[rowOffset + x] ushr 24) and 0xFF
+                if (alpha > 16) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) return null
+        return Rect(minX, minY, maxX + 1, maxY + 1)
     }
 
     fun ensurePngFallback(context: Context, stickerFile: File, stickerId: String): File? {
