@@ -16,6 +16,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -292,6 +294,7 @@ fun ClipboardEntryView(modifier: Modifier, clipboardEntry: ClipboardEntry, onPas
                     .requiredHeightIn(max = maxHeight)
                     .aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat())
                     .requiredHeightIn(max = maxHeight)
+                    .widthIn(min = 68.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .drawBehind {
                         val canvasWidth = size.width
@@ -339,32 +342,58 @@ fun ClipboardEntryView(modifier: Modifier, clipboardEntry: ClipboardEntry, onPas
         modifier = mainModifier,
         shape = shape,
     ) {
-        Column {
-            Row(modifier = Modifier.padding(0.dp)) {
-                IconButton(onClick = {
-                    onPin(clipboardEntry)
-                }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        painterResource(id = R.drawable.push_pin),
-                        contentDescription = if(clipboardEntry.pinned) {
-                            stringResource(R.string.action_clipboard_manager_unpin_item)
-                        } else {
-                            stringResource(R.string.action_clipboard_manager_pin_item)
-                        },
-                        tint = if(clipboardEntry.pinned) {
-                            contentColorFor(color)
-                        } else {
-                            contentColorFor(color).copy(alpha = 0.5f)
-                        },
-                        modifier = Modifier.size(16.dp).rotate(
-                            if(clipboardEntry.pinned) { 0f } else { 45f }
+        Box {
+            Column {
+                Row(modifier = Modifier.padding(0.dp)) {
+                    IconButton(onClick = {
+                        onPin(clipboardEntry)
+                    }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            painterResource(id = R.drawable.push_pin),
+                            contentDescription = if(clipboardEntry.pinned) {
+                                stringResource(R.string.action_clipboard_manager_unpin_item)
+                            } else {
+                                stringResource(R.string.action_clipboard_manager_pin_item)
+                            },
+                            tint = if(clipboardEntry.pinned) {
+                                contentColorFor(color)
+                            } else {
+                                contentColorFor(color).copy(alpha = 0.5f)
+                            },
+                            modifier = Modifier.size(16.dp).rotate(
+                                if(clipboardEntry.pinned) { 0f } else { 45f }
+                            )
                         )
-                    )
+                    }
+
+                    Spacer(modifier = Modifier.weight(1.0f))
+
+                    IconButton(onClick = {
+                        onRemove(clipboardEntry)
+                    }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            painterResource(id = R.drawable.close),
+                            contentDescription = stringResource(R.string.action_clipboard_manager_remove_item),
+                            tint = contentColorFor(color),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.weight(1.0f))
+                if(clipboardEntry.text != null) {
+                    val text = remember(clipboardEntry.text) { sanitizeClipboardText(clipboardEntry.text) }
+                    Text(text, modifier = Modifier.padding(8.dp, 2.dp), style = Typography.SmallMl)
+                }
 
-                if(onSaveSticker != null && clipboardEntry.text == null && clipboardEntry.backingFile != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if(onSaveSticker != null && clipboardEntry.text == null && clipboardEntry.backingFile != null) {
+                Surface(
+                    color = color.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(topStart = 8.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) {
                     IconButton(onClick = {
                         onSaveSticker(clipboardEntry)
                     }, modifier = Modifier.size(32.dp)) {
@@ -376,25 +405,7 @@ fun ClipboardEntryView(modifier: Modifier, clipboardEntry: ClipboardEntry, onPas
                         )
                     }
                 }
-
-                IconButton(onClick = {
-                    onRemove(clipboardEntry)
-                }, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        painterResource(id = R.drawable.close),
-                        contentDescription = stringResource(R.string.action_clipboard_manager_remove_item),
-                        tint = contentColorFor(color),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
             }
-
-            if(clipboardEntry.text != null) {
-                val text = remember(clipboardEntry.text) { sanitizeClipboardText(clipboardEntry.text) }
-                Text(text, modifier = Modifier.padding(8.dp, 2.dp), style = Typography.SmallMl)
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
@@ -1246,6 +1257,8 @@ val ClipboardHistoryAction = Action(
                             StaggeredGridCells.Adaptive(140.dp)
                         }
 
+                        val savingStickerFiles = remember { mutableStateOf(emptySet<String>()) }
+
                         LazyVerticalStaggeredGrid(
                             modifier = Modifier.fillMaxWidth(),
                             columns = columns,
@@ -1323,24 +1336,32 @@ val ClipboardHistoryAction = Action(
                                         clipboardHistoryManager.onTogglePin(it)
                                         manager.performHapticAndAudioFeedback(Constants.CODE_TAB, view)
                                     }, onSaveSticker = { entry ->
+                                        val backingName = entry.backingFile
                                         val file = entry.getFile(context)
-                                        if(file != null && file.isFile) {
+                                        if(backingName != null && file != null && file.isFile &&
+                                            backingName !in savingStickerFiles.value
+                                        ) {
+                                            savingStickerFiles.value = savingStickerFiles.value + backingName
                                             manager.getLifecycleScope().launch {
                                                 val msgRes = try {
-                                                    when(
-                                                        StickerStorage.importFromFile(
-                                                            context,
-                                                            file,
-                                                            entry.mimeTypes.firstOrNull()
-                                                        )
-                                                    ) {
-                                                        is StickerImportResult.Imported -> R.string.action_stickers_toast_saved_one
+                                                    when(val res = StickerStorage.importFromFile(context, file)) {
+                                                        is StickerImportResult.Imported -> {
+                                                            if (res.wasFlattenedAnimation) {
+                                                                R.string.action_stickers_toast_saved_flattened
+                                                            } else {
+                                                                R.string.action_stickers_toast_saved_one
+                                                            }
+                                                        }
                                                         is StickerImportResult.Duplicate -> R.string.action_stickers_toast_already_saved
                                                         is StickerImportResult.Failed -> R.string.action_stickers_toast_save_failed
                                                     }
                                                 } catch(e: Exception) {
                                                     if(e is CancellationException) throw e
                                                     R.string.action_stickers_toast_save_failed
+                                                } finally {
+                                                    withContext(Dispatchers.Main) {
+                                                        savingStickerFiles.value = savingStickerFiles.value - backingName
+                                                    }
                                                 }
                                                 withContext(Dispatchers.Main) {
                                                     Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()

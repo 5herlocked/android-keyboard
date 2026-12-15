@@ -68,6 +68,7 @@ interface KeyboardManagerForAction {
     ): Boolean
     fun getSupportedContentMimeTypes(ignoreConnectionOverride: Boolean = false): List<String> = emptyList()
     fun getCurrentEditorPackageName(ignoreConnectionOverride: Boolean = false): String? = null
+    fun getInputStateVersion(): Int = 0
     fun appSupportsImageInsertion(schema: String, ignoreConnectionOverride: Boolean): Boolean
     fun backspace(amount: Int)
 

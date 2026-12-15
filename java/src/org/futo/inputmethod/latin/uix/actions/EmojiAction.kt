@@ -736,7 +736,7 @@ private fun EmojiCategoriesContainer(
 }
 
 @Composable
-private fun BackspaceKey(onBackspace: (Boolean) -> Unit) {
+internal fun BackspaceKey(onBackspace: (Boolean) -> Unit) {
     val resources = LocalResources.current
     Box(modifier = Modifier
         .minimumInteractiveComponentSize()
@@ -770,7 +770,7 @@ private fun BackspaceKey(onBackspace: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun LettersKey(onExit: () -> Unit) {
+internal fun LettersKey(onExit: () -> Unit) {
     IconButton(onClick = { onExit() }, modifier = Modifier
         .clearAndSetSemantics {
             this.role = Role.Button

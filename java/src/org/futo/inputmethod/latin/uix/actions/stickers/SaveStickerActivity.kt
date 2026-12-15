@@ -48,16 +48,7 @@ class SaveStickerActivity : ComponentActivity() {
         lifecycleScope.launch {
             val message = try {
                 val summary = StickerStorage.importFromUris(applicationContext, uris)
-                when {
-                    summary.imported == 1 && summary.duplicates == 0 ->
-                        getString(R.string.action_stickers_toast_saved_one)
-                    summary.imported > 0 ->
-                        getString(R.string.action_stickers_toast_saved_many, summary.imported)
-                    summary.duplicates > 0 ->
-                        getString(R.string.action_stickers_toast_already_saved)
-                    else ->
-                        getString(R.string.action_stickers_toast_save_failed)
-                }
+                formatBatchImportToast(applicationContext, summary)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Log.w(SAVE_STICKER_TAG, "Failed saving shared sticker(s)", e)
@@ -72,15 +63,25 @@ class SaveStickerActivity : ComponentActivity() {
         if (intent == null) return emptyList()
         val result = LinkedHashSet<Uri>()
 
+        fun addIfAllowed(uri: Uri?) {
+            if (uri == null || result.size >= MAX_SHARED_URIS) return
+            if (isAllowedExternalStickerUri(applicationContext, uri)) {
+                result.add(uri)
+            } else {
+                Log.w(SAVE_STICKER_TAG, "Rejected disallowed shared URI scheme/authority")
+            }
+        }
+
         try {
             when (intent.action) {
                 Intent.ACTION_SEND -> {
-                    IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                        ?.let { result.add(it) }
+                    addIfAllowed(
+                        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    )
                 }
                 Intent.ACTION_SEND_MULTIPLE -> {
                     IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                        ?.forEach { uri -> if (uri != null) result.add(uri) }
+                        ?.forEach { uri -> addIfAllowed(uri) }
                 }
             }
         } catch (e: Exception) {
@@ -92,7 +93,8 @@ class SaveStickerActivity : ComponentActivity() {
                 val clipData = intent.clipData
                 if (clipData != null) {
                     for (i in 0 until clipData.itemCount) {
-                        clipData.getItemAt(i)?.uri?.let { result.add(it) }
+                        addIfAllowed(clipData.getItemAt(i)?.uri)
+                        if (result.size >= MAX_SHARED_URIS) break
                     }
                 }
             } catch (e: Exception) {

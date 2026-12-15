@@ -29,9 +29,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -46,7 +49,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -391,6 +396,8 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
         return editorInfo?.packageName
     }
 
+    override fun getInputStateVersion(): Int = uixManager.inputSessionGeneration.intValue
+
     override fun appSupportsImageInsertion(
         schema: String,
         ignoreConnectionOverride: Boolean
@@ -527,7 +534,12 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
     }
 
     override fun isDeviceLocked(): Boolean {
-        return getContext().isDeviceLocked
+        val unlockedState = uixManager.deviceUnlockedState.value
+        val liveLocked = getContext().isDeviceLocked
+        if (!liveLocked && !unlockedState) {
+            uixManager.deviceUnlockedState.value = true
+        }
+        return liveLocked
     }
 
     override fun overrideKeyboardTypeface(typeface: Typeface?) {
@@ -679,7 +691,11 @@ class UixManager(private val latinIME: LatinIME) {
 
     val isMainKeyboardHidden get() = mainKeyboardHidden.value
 
-    private fun onActionActivatedInternal(rawAction: Action, skipOverride: Boolean = false) {
+    private fun onActionActivatedInternal(
+        rawAction: Action,
+        skipOverride: Boolean = false,
+        preserveDocked: Boolean = false
+    ) {
         resizers.hideResizer()
 
         val action = if(skipOverride)
@@ -688,7 +704,7 @@ class UixManager(private val latinIME: LatinIME) {
             ActionRegistry.getActionOverride(latinIME, rawAction)
 
         if (action.windowImpl != null) {
-            enterActionWindowView(action)
+            enterActionWindowView(action, preserveDocked = preserveDocked)
         } else if (action.simplePressImpl != null) {
             action.simplePressImpl.invoke(keyboardManagerForAction, persistentStates[action])
         } else {
@@ -777,7 +793,7 @@ class UixManager(private val latinIME: LatinIME) {
         }
     }
 
-    private fun enterActionWindowView(action: Action) {
+    private fun enterActionWindowView(action: Action, preserveDocked: Boolean = false) {
         assert(action.windowImpl != null)
 
         currWindowAction.value = action
@@ -788,7 +804,15 @@ class UixManager(private val latinIME: LatinIME) {
 
         currWindowActionWindow.value = (action.windowImpl!!)(keyboardManagerForAction, persistentStates[action])
 
-        mainKeyboardHidden.value = currWindowActionWindow.value?.onlyShowAboveKeyboard == false
+        val keepDocked = preserveDocked && action.canShowKeyboard
+        mainKeyboardHidden.value = if (keepDocked) {
+            false
+        } else {
+            currWindowActionWindow.value?.onlyShowAboveKeyboard == false
+        }
+        if (keepDocked) {
+            latinIME.onKeyboardShown()
+        }
 
         if(action.keepScreenAwake) {
             latinIME.window.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -904,6 +928,7 @@ class UixManager(private val latinIME: LatinIME) {
     val activeDialogRequest: MutableState<ActiveDialogRequest?> = mutableStateOf(null)
     val activeDialogRequestDismissed: MutableState<Boolean> = mutableStateOf(true)
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     fun BoxScope.ForgetWordDialog() {
         AnimatedVisibility(
@@ -934,14 +959,21 @@ class UixManager(private val latinIME: LatinIME) {
                             color = MaterialTheme.colorScheme.primaryContainer,
                             modifier = Modifier.align(Alignment.Center)
                         ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .padding(16.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
                                 Text(
                                     activeDialogRequest.value?.text ?: "",
                                     style = Typography.Body.Medium
                                 )
 
-                                Row {
-                                    activeDialogRequest.value?.options?.forEach {
+                                val options = activeDialogRequest.value?.options.orEmpty()
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    options.forEach {
                                         TextButton(
                                             onClick = {
                                                 it.onClick()
@@ -1528,11 +1560,13 @@ class UixManager(private val latinIME: LatinIME) {
         if(alt) {
             onActionAltActivatedInternal(action)
         } else {
-            if (currWindowAction.value != null && action.windowImpl != null) {
+            val prevAction = currWindowAction.value
+            val wasDocked = prevAction != null && prevAction.canShowKeyboard && !mainKeyboardHidden.value
+            if (prevAction != null && action.windowImpl != null) {
                 closeActionWindow()
             }
 
-            onActionActivatedInternal(action)
+            onActionActivatedInternal(action, preserveDocked = wasDocked)
         }
     }
 
@@ -1590,6 +1624,7 @@ class UixManager(private val latinIME: LatinIME) {
     }
 
     fun onPersistentStatesUnlocked() {
+        deviceUnlockedState.value = latinIME.isDirectBootUnlocked
         initKeyboardLoadActions()
 
         persistentStates.forEach {
@@ -1598,6 +1633,9 @@ class UixManager(private val latinIME: LatinIME) {
             }
         }
     }
+
+    internal val inputSessionGeneration = mutableIntStateOf(0)
+    internal val deviceUnlockedState = mutableStateOf(latinIME.isDirectBootUnlocked)
 
     var editorInfo: EditorInfo? = null
 
@@ -1649,6 +1687,8 @@ class UixManager(private val latinIME: LatinIME) {
         }
         inlineStuffHiddenByTyping.value = false
         this.editorInfo = editorInfo
+        inputSessionGeneration.intValue += 1
+        deviceUnlockedState.value = latinIME.isDirectBootUnlocked
 
         currTutorialMode.value = tutorialMode
         tutorialCompleted.value = false

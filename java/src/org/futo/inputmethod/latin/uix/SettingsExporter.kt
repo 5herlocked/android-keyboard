@@ -44,12 +44,12 @@ import org.futo.inputmethod.latin.uix.actions.clipboard.ClipboardFileName
 import org.futo.inputmethod.latin.uix.actions.clipboard.ClipboardHistoryManager.Companion.onClipboardImportedFlow
 import org.futo.inputmethod.latin.uix.actions.clipboard.clipboardDir
 import org.futo.inputmethod.latin.uix.actions.clipboard.clipboardFile
+import org.futo.inputmethod.latin.uix.actions.stickers.MAX_INPUT_BYTES
 import org.futo.inputmethod.latin.uix.actions.stickers.STICKER_METADATA_FILE_NAME
-import org.futo.inputmethod.latin.uix.actions.stickers.STICKER_PNG_CACHE_DIR_NAME
 import org.futo.inputmethod.latin.uix.actions.stickers.StickerStorage
-import org.futo.inputmethod.latin.uix.actions.stickers.StickerThumbCache
 import org.futo.inputmethod.latin.uix.actions.stickers.isSafeStickerFileName
 import org.futo.inputmethod.latin.uix.actions.stickers.mimeTypeForStickerFileName
+import org.futo.inputmethod.latin.uix.actions.stickers.readBoundedBytes
 import org.futo.inputmethod.latin.uix.settings.ScreenTitle
 import org.futo.inputmethod.latin.uix.settings.ScrollableList
 import org.futo.inputmethod.latin.uix.theme.ZipThemes
@@ -338,7 +338,9 @@ object SettingsExporter {
         val transformersDir = ModelPaths.getModelDirectory(context)
         val extFilesDir = context.getExternalFilesDir(null)!!
         val themesDir = ZipThemes.customThemesDir(context)
+        val stickerStagingDir = File(context.cacheDir, "sticker_restore_${java.util.UUID.randomUUID()}")
         var stickersImported = false
+        try {
         if (destructive) {
             // delete old clipboard
             if (clipboardFile.exists()) {
@@ -369,10 +371,6 @@ object SettingsExporter {
             // delete all themes
             ZipThemes.customThemesDir(context).listFiles()?.forEach { it.delete() }
 
-            // delete all stickers
-            StickerStorage.stickersDir(context).deleteRecursively()
-            File(context.cacheDir, STICKER_PNG_CACHE_DIR_NAME).deleteRecursively()
-            StickerThumbCache.clear()
             stickersImported = true
         }
         while (entry != null) {
@@ -481,12 +479,12 @@ object SettingsExporter {
                         (rel == STICKER_METADATA_FILE_NAME ||
                             (isSafeStickerFileName(rel) && mimeTypeForStickerFileName(rel) != null))
                     ) {
-                        val stickersDir = StickerStorage.stickersDir(context)
-                        stickersDir.mkdirs()
-                        File(stickersDir, rel).outputStream().use {
-                            zipIn.copyTo(it)
+                        val bytes = readBoundedBytes(zipIn, MAX_INPUT_BYTES)
+                        if (bytes != null) {
+                            stickerStagingDir.mkdirs()
+                            File(stickerStagingDir, rel).writeBytes(bytes)
+                            stickersImported = true
                         }
-                        stickersImported = true
                     } else {
                         Log.w(
                             "SettingsExporter",
@@ -507,9 +505,10 @@ object SettingsExporter {
         }
 
         if (stickersImported) {
-            StickerThumbCache.clear()
-            File(context.cacheDir, STICKER_PNG_CACHE_DIR_NAME).listFiles()?.forEach { it.delete() }
-            StickerStorage.load(context, force = true)
+            StickerStorage.restoreFrom(context, stickerStagingDir, destructive = destructive)
+        }
+        } finally {
+            stickerStagingDir.deleteRecursively()
         }
 
         GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)

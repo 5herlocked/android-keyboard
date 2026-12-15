@@ -25,7 +25,9 @@ object StickerSender {
         stickerMimeType: String,
         isAnimated: Boolean,
         fileSizeBytes: Long,
-        supportedMimeTypes: List<String>
+        supportedMimeTypes: List<String>,
+        width: Int = STICKER_CANVAS_SIZE,
+        height: Int = STICKER_CANVAS_SIZE
     ): StickerDeliveryPlan {
         if (supportedMimeTypes.isEmpty()) return StickerDeliveryPlan.Unsupported
 
@@ -33,12 +35,15 @@ object StickerSender {
         val hasExplicitWaSticker = supportedMimeTypes.any {
             it.trim().equals(WASTICKER_MIME_TYPE, ignoreCase = true)
         }
+        val is512Square = width == STICKER_CANVAS_SIZE && height == STICKER_CANVAS_SIZE
         val fitsWaStickerCap = fileSizeBytes > 0L && (
             (!isAnimated && fileSizeBytes <= MAX_STATIC_WASTICKER_BYTES) ||
                 (isAnimated && fileSizeBytes <= MAX_ANIMATED_WASTICKER_BYTES)
             )
 
-        if (hasExplicitWaSticker && normalizedStickerMime == "image/webp" && fitsWaStickerCap) {
+        if (hasExplicitWaSticker && normalizedStickerMime == "image/webp" &&
+            is512Square && fitsWaStickerCap
+        ) {
             return StickerDeliveryPlan.Commit(
                 mimeType = WASTICKER_MIME_TYPE,
                 usePngFallback = false
@@ -62,6 +67,15 @@ object StickerSender {
         return StickerDeliveryPlan.Unsupported
     }
 
+    fun shouldRetryWithPngFallback(
+        initialPlan: StickerDeliveryPlan.Commit,
+        supportedMimeTypes: List<String>
+    ): Boolean {
+        if (initialPlan.usePngFallback) return false
+        if (initialPlan.mimeType.equals("image/png", ignoreCase = true)) return false
+        return supportedMimeTypes.any { mimeTypeMatches(it, "image/png") }
+    }
+
     fun hasAnyStickerSupport(supportedMimeTypes: List<String>): Boolean {
         if (supportedMimeTypes.isEmpty()) return false
         return supportedMimeTypes.any {
@@ -76,42 +90,44 @@ object StickerSender {
         context: Context,
         uri: Uri,
         mimeType: String,
-        targetPackage: String?
+        targetPackage: String?,
+        fallbackToChooser: Boolean = false
     ): Boolean {
-        if (!targetPackage.isNullOrBlank() && targetPackage == context.packageName) {
-            return false
-        }
+        val targeted = !targetPackage.isNullOrBlank() && targetPackage != context.packageName
 
-        val intent = Intent(Intent.ACTION_SEND).apply {
+        fun buildSendIntent(pkg: String?): Intent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData("", arrayOf(mimeType), ClipData.Item(uri))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (!targetPackage.isNullOrBlank()) {
-                setPackage(targetPackage)
+            if (pkg != null) {
+                setPackage(pkg)
             }
         }
 
-        if (!targetPackage.isNullOrBlank()) {
+        if (targeted) {
             try {
-                context.grantUriPermission(
-                    targetPackage,
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "grantUriPermission failed for $targetPackage: ${e.message}")
+                context.startActivity(buildSendIntent(targetPackage))
+                return true
+            } catch (e: ActivityNotFoundException) {
+                Log.d(TAG, "Target package $targetPackage does not accept ACTION_SEND ($mimeType)")
+                if (!fallbackToChooser) return false
+            } catch (e: SecurityException) {
+                Log.w(TAG, "SecurityException sharing sticker to $targetPackage: ${e.message}")
+                if (!fallbackToChooser) return false
             }
         }
+
+        if (!fallbackToChooser) return false
 
         return try {
-            context.startActivity(intent)
+            val chooser = Intent.createChooser(buildSendIntent(null), null).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
             true
-        } catch (e: ActivityNotFoundException) {
-            Log.d(TAG, "Target package $targetPackage does not accept ACTION_SEND ($mimeType)")
-            false
-        } catch (e: SecurityException) {
-            Log.w(TAG, "SecurityException sharing sticker to $targetPackage: ${e.message}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed launching share chooser for sticker: ${e.message}")
             false
         }
     }
